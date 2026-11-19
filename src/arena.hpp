@@ -1,0 +1,23 @@
+#ifndef ARENA_HPP
+#define ARENA_HPP
+
+#include "memalloc_fwd.hpp"
+#include "tcache.hpp"
+
+namespace memalloc {
+
+    void init_main_arena();
+
+    [[nodiscard]] arena* get_main_arena() noexcept;
+
+    [[nodiscard]] arena* get_thread_arena() noexcept;
+
+    [[nodiscard]] bool is_main_arena(const arena*) noexcept;
+
+    [[nodiscard]] chunkptr allocate_from_arena(SIZET, tcache_perthread*, const alloc_params*) noexcept;
+
+    void flush_to_arena(tcache_perthread*) noexcept;
+
+}
+
+#endif

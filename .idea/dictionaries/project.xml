@@ -1,0 +1,27 @@
+<component name="ProjectDictionaryState">
+  <dictionary name="project">
+    <words>
+      <w>binptr</w>
+      <w>chunkptr</w>
+      <w>csize</w>
+      <w>fastbins</w>
+      <w>ftxui</w>
+      <w>memalloc</w>
+      <w>mmaped</w>
+      <w>mmapped</w>
+      <w>mmaps</w>
+      <w>ncores</w>
+      <w>nextbins</w>
+      <w>nextsize</w>
+      <w>nprocs</w>
+      <w>perthread</w>
+      <w>randfloat</w>
+      <w>randn</w>
+      <w>randreal</w>
+      <w>sizet</w>
+      <w>smallsize</w>
+      <w>tcacheptr</w>
+      <w>unsortedbin</w>
+    </words>
+  </dictionary>
+</component>
