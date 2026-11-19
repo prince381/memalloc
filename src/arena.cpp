@@ -13,21 +13,25 @@ namespace {
 
     constinit arena main_arena = {};
     constinit thread_local arena* thread_arena = nullptr;
-    constinit std::atomic arena_list = &main_arena;
-    constinit std::atomic<arena*> free_arena_list = nullptr;
-    constinit std::atomic<UINT> active_arena_count{1};
-    constinit std::atomic<UINT> free_arena_count{0};
+    constinit arena* g_arena_list = &main_arena;
+    constinit UINT g_arena_count = 1;
+    constinit arena* free_arena_list = nullptr;
+    constinit UINT free_arena_count = 0;
+    std::shared_mutex g_arena_list_mtx;
+    std::mutex free_arena_list_mtx;
 
     [[nodiscard]] arena* adopt_free_arena() noexcept {
-        auto ar = free_arena_list.load(std::memory_order_acquire);
-        while (ar && !free_arena_list.compare_exchange_weak(
-            ar,
-            ar->next_free,
-            std::memory_order_acquire,
-            std::memory_order_acquire)) {}
-        if (!ar) return nullptr;
+        arena* ar;
+        {
+            std::lock_guard<std::mutex> lock{free_arena_list_mtx};
+            ar = free_arena_list;
+            if (!ar) return nullptr;
+            free_arena_list = ar->next_free;
+            --free_arena_count;
+        }
+        std::lock_guard<std::mutex> ar_lock{ar->arena_lock};
+        ar->next_free = nullptr;
         ++ar->attached_threads;
-        free_arena_count.fetch_sub(1, std::memory_order_relaxed);
         return ar;
     }
 
@@ -58,14 +62,12 @@ namespace {
         t_arena->max_system_mem = commit_size;
         t_arena->attached_threads = 1;
         t_arena->next_free = nullptr;
-
-        t_arena->next = arena_list.load(std::memory_order_relaxed);
-        while (!arena_list.compare_exchange_weak(
-            t_arena->next, t_arena,
-            std::memory_order_release,
-            std::memory_order_relaxed)) {}
-        main_arena.next = t_arena;
-        active_arena_count.fetch_add(1, std::memory_order_acq_rel);
+        {
+            std::unique_lock<std::shared_mutex> lock{g_arena_list_mtx};
+            t_arena->next = g_arena_list;
+            g_arena_list = t_arena;
+            ++g_arena_count;
+        }
         return t_arena;
     }
 
@@ -73,16 +75,14 @@ namespace {
         ~thread_arena_detacher() {
             arena* ar = thread_arena;
             if (!ar || ar == &main_arena) return;
+
             thread_arena = nullptr;
-            std::lock_guard<std::mutex> lock{ar->arena_lock};
+            std::scoped_lock lock{ar->arena_lock, free_arena_list_mtx};
 
             if (--ar->attached_threads == 0) {
-                ar->next_free = free_arena_list.load(std::memory_order_relaxed);
-                while (!free_arena_list.compare_exchange_weak(
-                    ar->next_free, ar,
-                    std::memory_order_release,
-                    std::memory_order_relaxed)) {}
-                free_arena_count.fetch_add(1, std::memory_order_relaxed);
+                ar->next_free = free_arena_list;
+                free_arena_list = ar;
+                ++free_arena_count;
             }
         }
     };
@@ -91,7 +91,6 @@ namespace {
 
     [[nodiscard]] arena* get_arena(const alloc_params* params) noexcept {
         // ==== Used in the allocation path ====
-
         auto ar = thread_arena;
         if (ar) {
             (void)&detach_arena_on_exit;
@@ -104,7 +103,7 @@ namespace {
             ar->arena_lock.lock();
             return ar;
         }
-        if (active_arena_count.load(std::memory_order_acquire) < params->arena_soft) {
+        if (g_arena_count < params->arena_soft) {
             if ((ar = create_arena())) {
                 thread_arena = ar;
                 (void)&detach_arena_on_exit;
@@ -113,11 +112,17 @@ namespace {
             }
         }
 
-        auto shared_arena = arena_list.load(std::memory_order_acquire);
-        while (!shared_arena->arena_lock.try_lock()) {
-            shared_arena = shared_arena->next;
+        std::shared_lock<std::shared_mutex> lock{g_arena_list_mtx};
+        auto head = g_arena_list;
+        arena* shared_ar = head;
+        while (!shared_ar->arena_lock.try_lock()) {
+            shared_ar = shared_ar->next;
+            if (!shared_ar) {
+                head->arena_lock.lock();
+                return head;
+            }
         }
-        return shared_arena;
+        return shared_ar;
     }
 
     // ReSharper disable once CppDeclaratorNeverUsed
@@ -174,7 +179,7 @@ namespace {
         main_arena.heap_start = main_arena.top;
         main_arena.system_mem = ARENA_TOP_SIZE;
         main_arena.max_system_mem = ARENA_TOP_SIZE;
-        main_arena.next = &main_arena;
+        main_arena.next = nullptr;
         main_arena.next_free = nullptr;
         main_arena.attached_threads = 1;
         thread_arena = &main_arena;
@@ -201,6 +206,7 @@ namespace {
             ar->top->mchunk_size = new_top_size;
             set_prev_inuse(ar->top);
         }
+        ar->arena_lock.unlock();
         return chunk;
     }
 
