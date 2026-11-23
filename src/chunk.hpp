@@ -150,7 +150,8 @@ namespace memalloc {
             reinterpret_cast<char*>(ptr) + ptr_size);
         if (
             auto prev_size = prev_chunk_size(next);
-            ptr_size != prev_size || ptr != ptr->fd->bk || ptr != ptr->bk->fd) {
+            ptr_size != prev_size || ptr != ptr->fd->bk || ptr != ptr->bk->fd
+        ) {
             static constexpr char msg[] = "chunk validation failed: memory corrupted";
             memalloc_fatal(msg, sizeof(msg) - 1);
         }

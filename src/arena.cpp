@@ -1,4 +1,5 @@
 #include <shared_mutex>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 
@@ -27,6 +28,7 @@ namespace {
     constinit UINT free_arena_count = 0;
     std::shared_mutex g_arena_list_mtx;
     std::mutex free_arena_list_mtx;
+    constinit thread_local tcache_perthread* bounded_tcache = nullptr;
 
 #if defined(_WIN32)
     constinit DWORD t_exit_key = FLS_OUT_OF_INDEXES;
@@ -42,6 +44,17 @@ namespace {
 #endif
         auto ar = static_cast<arena*>(arg);
         if (!ar || ar == &main_arena) return;
+
+        if (bounded_tcache != nullptr) {
+            for (SIZET size = MIN_SIZE; size <= TCACHE_MAX_SMALL_SIZE; size += SMALL_BIN_WIDTH) {
+                while (!bounded_tcache->empty_bin(size)) {
+                    auto entry = bounded_tcache->pop(size);
+                    auto chunk = reinterpret_cast<chunkptr>(
+                        static_cast<char*>(entry) - CHUNK_MEM_OFFSET);
+                    chunk_to_smallbin(ar, chunk);
+                }
+            }
+        }
 
         thread_arena = nullptr;
         std::scoped_lock lock{ar->arena_lock, free_arena_list_mtx};
@@ -221,6 +234,8 @@ namespace {
 
     [[nodiscard]] bool is_main_arena(const arena* ar) noexcept { return ar == &main_arena; }
 
+    void bind_tcache(tcache_perthread* tcache) noexcept { bounded_tcache = tcache; }
+
     [[nodiscard]] chunkptr allocate_from_arena(SIZET sz, tcache_perthread* tcache, const alloc_params* params) noexcept {
         auto ar = get_arena(params);
         chunkptr chunk = sz < MIN_LARGE_SIZE ? exact_size_chunk(ar, sz, tcache) : large_size_chunk(ar, sz);
@@ -229,19 +244,18 @@ namespace {
             if (top_size - sz < MIN_SIZE)
                 if (!grow_arena_heap(ar, sz)) return nullptr;
 
+            top_size = get_chunk_size(ar->top);
             chunk = ar->top;
-            chunk->mchunk_size = sz;
+            set_chunk_size(chunk, sz);
             SIZET new_top_size = top_size - sz;
             ar->top = reinterpret_cast<chunkptr>(reinterpret_cast<char*>(ar->top) + sz);
             ar->top->mchunk_size = new_top_size;
             set_prev_inuse(ar->top);
         }
+        if (ar != &main_arena) set_non_main_arena(chunk);
+        if (bounded_tcache == nullptr) bounded_tcache = tcache;
         ar->arena_lock.unlock();
         return chunk;
-    }
-
-    void flush_to_arena(tcache_perthread* tcache) noexcept {
-
     }
 
 }

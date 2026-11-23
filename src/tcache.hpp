@@ -35,11 +35,16 @@ namespace memalloc {
         }
 
         [[nodiscard]] tcache_entry* reveal_next(tcache_entry* entry) noexcept {
-            if (!entry || !entry->next) return nullptr;
+            if (entry == nullptr || entry->next == nullptr) return nullptr;
             auto L = reinterpret_cast<std::uintptr_t>(&entry->next) >> 12;
             auto next_entry = reinterpret_cast<tcache_entry*>(
                 reinterpret_cast<std::uintptr_t>(entry->next) ^ L);
             return next_entry;
+        }
+
+        [[nodiscard]] bool empty_bin(SIZET size) const noexcept {
+            auto idx = csize2tidx(size);
+            return entries[idx] == nullptr;
         }
 
         [[nodiscard]] void* pop(SIZET size) noexcept {

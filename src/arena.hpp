@@ -16,9 +16,9 @@ namespace memalloc {
 
     [[nodiscard]] bool is_main_arena(const arena*) noexcept;
 
-    [[nodiscard]] chunkptr allocate_from_arena(SIZET, tcache_perthread*, const alloc_params*) noexcept;
+    void bind_tcache(tcache_perthread* tcache) noexcept;
 
-    void flush_to_arena(tcache_perthread*) noexcept;
+    [[nodiscard]] chunkptr allocate_from_arena(SIZET, tcache_perthread*, const alloc_params*) noexcept;
 
 }
 
