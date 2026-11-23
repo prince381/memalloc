@@ -1,7 +1,15 @@
-#include <atomic>
 #include <shared_mutex>
 #include <cstdlib>
 #include <cstring>
+
+#if defined(_WIN32)
+  #ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+  #endif
+  #include <windows.h>
+#else
+  #include <pthread.h>
+#endif
 
 #include "os_module.hpp"
 #include "bin.hpp"
@@ -19,6 +27,41 @@ namespace {
     constinit UINT free_arena_count = 0;
     std::shared_mutex g_arena_list_mtx;
     std::mutex free_arena_list_mtx;
+
+#if defined(_WIN32)
+    constinit DWORD t_exit_key = FLS_OUT_OF_INDEXES;
+#else
+    constinit pthread_key_t t_exit_key{};
+    constinit bool t_exit_key_ready = false;
+#endif
+
+#if defined(_WIN32)
+    void WINAPI on_thread_exit_detach_arena(void* arg) noexcept {
+#else
+    void on_thread_exit_detach_arena(void* arg) noexcept {
+#endif
+        auto ar = static_cast<arena*>(arg);
+        if (!ar || ar == &main_arena) return;
+
+        thread_arena = nullptr;
+        std::scoped_lock lock{ar->arena_lock, free_arena_list_mtx};
+        if (--ar->attached_threads == 0) {
+            ar->next_free = free_arena_list;
+            free_arena_list = ar;
+            ++free_arena_count;
+        }
+    }
+
+    void bind_thread_arena(arena* ar) noexcept {
+        thread_arena = ar;
+#if defined(_WIN32)
+        if (t_exit_key != FLS_OUT_OF_INDEXES)
+            FlsSetValue(t_exit_key, ar);
+#else
+        if (t_exit_key_ready)
+            pthread_setspecific(t_exit_key, ar);
+#endif
+    }
 
     [[nodiscard]] arena* adopt_free_arena() noexcept {
         arena* ar;
@@ -71,45 +114,23 @@ namespace {
         return t_arena;
     }
 
-    struct thread_arena_detacher {
-        ~thread_arena_detacher() {
-            arena* ar = thread_arena;
-            if (!ar || ar == &main_arena) return;
-
-            thread_arena = nullptr;
-            std::scoped_lock lock{ar->arena_lock, free_arena_list_mtx};
-
-            if (--ar->attached_threads == 0) {
-                ar->next_free = free_arena_list;
-                free_arena_list = ar;
-                ++free_arena_count;
-            }
-        }
-    };
-
-    thread_local thread_arena_detacher detach_arena_on_exit;
-
     [[nodiscard]] arena* get_arena(const alloc_params* params) noexcept {
         // ==== Used in the allocation path ====
         auto ar = thread_arena;
-        if (ar) {
-            (void)&detach_arena_on_exit;
+        if (ar != nullptr) {
             ar->arena_lock.lock();
             return ar;
         }
-        if ((ar = adopt_free_arena())) {
-            thread_arena = ar;
-            (void)&detach_arena_on_exit;
+
+        ar = adopt_free_arena();
+        if (ar == nullptr)
+            if (g_arena_count < params->arena_soft)
+                ar = create_arena();
+
+        if (ar != nullptr) {
+            bind_thread_arena(ar);
             ar->arena_lock.lock();
             return ar;
-        }
-        if (g_arena_count < params->arena_soft) {
-            if ((ar = create_arena())) {
-                thread_arena = ar;
-                (void)&detach_arena_on_exit;
-                ar->arena_lock.lock();
-                return ar;
-            }
         }
 
         std::shared_lock<std::shared_mutex> lock{g_arena_list_mtx};
@@ -117,7 +138,7 @@ namespace {
         arena* shared_ar = head;
         while (!shared_ar->arena_lock.try_lock()) {
             shared_ar = shared_ar->next;
-            if (!shared_ar) {
+            if (shared_ar == nullptr) {
                 head->arena_lock.lock();
                 return head;
             }
@@ -161,6 +182,15 @@ namespace {
         return true;
     }
 }
+
+    void init_thread_exit_arena_detacher_hook() noexcept {
+#if defined(_WIN32)
+    t_exit_key = FlsAlloc(&on_thread_exit_detach_arena);
+#else
+    if (pthread_key_create(&t_exit_key, &on_thread_exit_detach_arena) == 0)
+        t_exit_key_ready = true;
+#endif
+    }
 
     void init_main_arena() {
         init_bins(&main_arena);
@@ -210,8 +240,8 @@ namespace {
         return chunk;
     }
 
-    // void flush_to_arena(tcache_perthread* tcache) noexcept {
-    //
-    // }
+    void flush_to_arena(tcache_perthread* tcache) noexcept {
+
+    }
 
 }

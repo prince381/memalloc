@@ -6,6 +6,8 @@
 
 namespace memalloc {
 
+    void init_thread_exit_arena_detacher_hook() noexcept;
+
     void init_main_arena();
 
     [[nodiscard]] arena* get_main_arena() noexcept;

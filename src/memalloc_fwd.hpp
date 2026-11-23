@@ -1,6 +1,42 @@
 #ifndef MEMALLOC_FWD
 #define MEMALLOC_FWD
 
+/*
+    Bin Indexing:
+
+    Bins for sizes < MIN_LARGE_SIZE bytes (smallbins) contain chunks of all the same size,
+    spaced SMALLBIN_WIDTH bytes apart. On a 64-bit machine (target system) there are 62
+    smallbins occupying indices 2-63. Bin 0 does not exist and Bin 1 is used as unsorted bin.
+
+    Larger bins are approximately logarithmically spaced:
+
+    -------------------------------------------------------------------------
+    Tier           Width (bytes)        Bin indices    Size range (bytes)
+    -------------------------------------------------------------------------
+    32 bins              64             64–95          [1024, 3072)
+    16 bins             512             96–111         [3072, 11264)
+    8 bins             4096             112–119        [11264, 44032)
+    4 bins            32768             120–123        [44032, 175104)
+    2 bins           262144             124–125        [175104, 699392)
+    1 bin          what's left          126            [699392, ∞)
+    -------------------------------------------------------------------------
+
+    The size range for each tier is a half-open interval. It includes its low end and
+    excludes its high end. For example, if the MIN_LARGE_SIZE on a 64-bit machine is
+    1024 bytes, the first 32 bins (64-byte spaced) will have a size range from
+    1024 to 3071, hence [1024, 3072). 3072 becomes the starting size for the next tier
+    (16 bins, 512-byte spaced).
+
+    Given a size sz >= MIN_LARGE_SIZE, we need to detect the tier it falls in and the
+    bin index within that tier. For this, we need the tier boundaries, the starting size
+    and the width. A tier starts at S bytes, has bins of width W = 2^k, and its first bin
+    index is B. A size sz in that tier is (sz - S) bytes past the start. How many whole bins
+    is that past the start? (sz - S) / W. So the bin index is B + (sz - S) / W, and since W
+    is a power of 2, the division is exactly (sz - S) >> k.
+
+    The bins top out around 1MB because we expect to service large requests via mmap.
+*/
+
 #include <cstddef>
 #include <cstdlib>
 #include <chrono>
@@ -9,15 +45,17 @@
 #include <new>
 #include <type_traits>
 
-#ifdef __WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#include <bcrypt.h>
-#pragma comment(lib, "bcrypt.lib")
+#if defined(_WIN32)
+    #ifndef WIN32_LEAN_AND_MEAN
+        #define WIN32_LEAN_AND_MEAN
+        #define NOMINMAX
+    #endif
+    #include <windows.h>
+    #include <bcrypt.h>
+    #pragma comment(lib, "bcrypt.lib")
 #else
-#include <unistd.h>
-#include <sys/random.h>
+    #include <unistd.h>
+    #include <sys/random.h>
 #endif
 
 #if defined(_MSC_VER)
@@ -52,41 +90,6 @@ namespace memalloc {
     inline constexpr SIZET MIN_SIZE = (
         MIN_CHUNK_SIZE + ALLOC_ALIGNMENT_MASK) & ~ALLOC_ALIGNMENT_MASK;
 
-    /*
-        Bin Indexing:
-
-        Bins for sizes < MIN_LARGE_SIZE bytes (smallbins) contain chunks of all the same size,
-        spaced SMALLBIN_WIDTH bytes apart. On a 64-bit machine (target system) there are 62
-        smallbins occupying indices 2-63. Bin 0 does not exist and Bin 1 is used as unsorted bin.
-
-        Larger bins are approximately logarithmically spaced:
-
-        -------------------------------------------------------------------------
-        Tier           Width (bytes)        Bin indices    Size range (bytes)
-        -------------------------------------------------------------------------
-        32 bins              64             64–95          [1024, 3072)
-        16 bins             512             96–111         [3072, 11264)
-        8 bins             4096             112–119        [11264, 44032)
-        4 bins            32768             120–123        [44032, 175104)
-        2 bins           262144             124–125        [175104, 699392)
-        1 bin          what's left          126            [699392, ∞)
-        -------------------------------------------------------------------------
-
-        The size range for each tier is a half-open interval. It includes its low end and
-        excludes its high end. For example, if the MIN_LARGE_SIZE on a 64-bit machine is
-        1024 bytes, the first 32 bins (64-byte spaced) will have a size range from
-        1024 to 3071, hence [1024, 3072). 3072 becomes the starting size for the next tier
-        (16 bins, 512-byte spaced).
-
-        Given a size sz >= MIN_LARGE_SIZE, we need to detect the tier it falls in and the
-        bin index within that tier. For this, we need the tier boundaries, the starting size
-        and the width. A tier starts at S bytes, has bins of width W = 2^k, and its first bin
-        index is B. A size sz in that tier is (sz - S) bytes past the start. How many whole bins
-        is that past the start? (sz - S) / W. So the bin index is B + (sz - S) / W, and since W
-        is a power of 2, the division is exactly (sz - S) >> k.
-
-        The bins top out around 1MB because we expect to service large requests via mmap.
-     */
     inline constexpr UINT NBINS = 128;
     inline constexpr UINT NUM_SMALL_BINS = 64;
     inline constexpr SIZET SMALL_BIN_WIDTH = ALLOC_ALIGNMENT;

@@ -1,10 +1,5 @@
-#ifdef __WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#else
-#include <unistd.h>
-#include <sys/mman.h>
+#if !defined(_WIN32)
+    #include <sys/mman.h>
 #endif
 #include <atomic>
 
@@ -17,7 +12,7 @@ namespace memalloc {
 
     void init_sys_config() noexcept {
         SYS_HW_INFO sys_hw_info{};
-#ifdef __WIN32
+#if defined(_WIN32)
         SYSTEM_INFO sys_info;
         GetSystemInfo(&sys_info);
 
@@ -52,7 +47,7 @@ namespace memalloc {
     [[nodiscard]] void* reserve_mem(SIZET size, const SIZET alignment) noexcept {
         void* raw_ptr;
         SIZET total_reservation = size + alignment;
-#ifdef __WIN32
+#if defined(_WIN32)
         raw_ptr = VirtualAlloc(nullptr, total_reservation, MEM_RESERVE, PAGE_NOACCESS);
         if (raw_ptr == nullptr) return nullptr;
         auto raw_addr = reinterpret_cast<std::uintptr_t>(raw_ptr);
@@ -88,7 +83,7 @@ namespace memalloc {
 
     bool commit_mem(void* ptr, SIZET size) noexcept {
         if (ptr == nullptr) return false;
-#ifdef __WIN32
+#if defined(_WIN32)
         return VirtualAlloc(ptr, size, MEM_COMMIT, PAGE_READWRITE) != nullptr;
 #else
         return mprotect(ptr, size, PROT_READ | PROT_WRITE) == 0;
@@ -97,7 +92,7 @@ namespace memalloc {
 
     [[nodiscard]] void* reserve_and_commit(const SIZET rsize, const SIZET csize, const SIZET alignment) noexcept
     {
-#ifdef __WIN32
+#if defined(_WIN32)
         auto ptr = reserve(rsize, alignment);
         if (!ptr) return nullptr;
         return VirtualAlloc(ptr, csize, MEM_COMMIT, PAGE_READWRITE);
@@ -115,7 +110,7 @@ namespace memalloc {
 
     bool decommit_mem(void* ptr, SIZET size) noexcept {
         if (ptr == nullptr) return false;
-#ifdef __WIN32
+#if defined(_WIN32)
         return VirtualFree(ptr, size, MEM_DECOMMIT) != 0;
 #else
         if (madvise(ptr, size, MADV_DONTNEED) != 0) return false;
@@ -125,7 +120,7 @@ namespace memalloc {
 
     void release_mem(void* ptr, const SIZET size) noexcept {
         if (!ptr) return;
-#ifdef __WIN32
+#if defined(_WIN32)
         VirtualFree(ptr, 0, MEM_RELEASE);
 #else
         munmap(ptr, size);
