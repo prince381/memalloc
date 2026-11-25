@@ -76,6 +76,7 @@ namespace memalloc {
         void push(chunkptr ptr) noexcept {
             if (!initialized) init();
             auto csize = get_chunk_size(ptr);
+            auto usize = csize - sizeof(tcache_entry) - sizeof(SIZET);
             auto idx = csize2tidx(csize);
             auto new_entry = reinterpret_cast<tcache_entry*>(
                 reinterpret_cast<char*>(ptr) + CHUNK_MEM_OFFSET);
@@ -97,8 +98,8 @@ namespace memalloc {
                 new_entry->next = nullptr;
             }
             new_entry->key =  _tcache_key;
-            counts[idx]++;
             entries[idx] = new_entry;
+            counts[idx]++;
         }
     };
 

@@ -136,9 +136,12 @@ namespace {
         }
 
         ar = adopt_free_arena();
-        if (ar == nullptr)
-            if (g_arena_count < params->arena_soft)
+        if (ar == nullptr) {
+            auto max_arenas = params->us_arena_max.load(std::memory_order_acquire) ?
+                params->arena_max.load(std::memory_order_relaxed) : params->arena_soft;
+            if (g_arena_count < max_arenas)
                 ar = create_arena();
+        }
 
         if (ar != nullptr) {
             bind_thread_arena(ar);

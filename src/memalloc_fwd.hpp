@@ -268,7 +268,14 @@ namespace memalloc {
         disables the adaptive floating behavior. Manual overrides means
         "stop learning from frees".
         */
-        std::atomic<UINT> no_dynamic_mmap_threshold{0};
+        std::atomic<UINT8> no_dynamic_mmap_threshold{0};
+        /* Hard cap on the number of arenas the process can create. */
+        std::atomic<UINT> arena_max{DEFAULT_MAX_ARENAS};
+        /* A latch: set once the user manually sets arena_max.
+        Creating arenas for new threads will depend on arena_max threshold
+        and not arena_soft.
+        */
+        std::atomic<UINT8> us_arena_max{0};
 
         /*============= Read-only parameters =================*/
 
@@ -280,8 +287,6 @@ namespace memalloc {
         Checked before servicing a request via mmap.
         */
         UINT n_mmaps_max{DEFAULT_N_MMAPS_MAX};
-        /* Hard cap on the number of arenas the process can create. */
-        UINT arena_max{DEFAULT_MAX_ARENAS};
         /* Default arena count tied to the number of cores, past which new threads
         start sharing arenas instead of creating new ones:
         min(max(8, n_arenas_from_cores), arena_max)

@@ -6,7 +6,6 @@
 #define MEMALLOC_MEMALLOC_H
 
 #include <cstddef>
-#include <cstdint>
 #include <type_traits>
 #include <random>
 
@@ -17,7 +16,7 @@ namespace memalloc {
 
     template <typename T,
                 typename = std::enable_if_t<std::is_pointer_v<T> || std::is_integral_v<T>>>
-    [[nodiscard]] constexpr T alignup(T addr, std::size_t align_sz) noexcept {
+    [[nodiscard]] constexpr T memalloc_alignup(T addr, std::size_t align_sz) noexcept {
         std::uintptr_t raw_addr = 0;
 
         if constexpr (std::is_pointer_v<T>)
@@ -32,6 +31,20 @@ namespace memalloc {
         else
             return static_cast<T>(aligned);
     }
+
+    inline constexpr int M_ARENA_MAX = 0x1;
+    inline constexpr int M_MMAP_THRESHOLD = 0x2;
+    inline constexpr int M_TRIM_THRESHOLD = 0x4;
+
+    void memalloc_ensure_init() noexcept;
+
+    void memalloc_set_alloc_param(int, std::size_t) noexcept;
+
+    [[nodiscard]] std::size_t memalloc_usable_size(void*) noexcept;
+
+    [[nodiscard]] void* memalloc_allocate(std::size_t) noexcept;
+
+    void memalloc_free(const void*) noexcept;
 
     using SIZET = size_t;
 
