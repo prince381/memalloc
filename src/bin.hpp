@@ -103,6 +103,24 @@ namespace memalloc {
         }
     }
 
+    [[nodiscard]] inline chunkptr merge_prev_free_chunk(chunkptr ptr) {
+        auto prev = prev_free_chunk(ptr);
+        if (prev == nullptr) return ptr;
+        unlink_chunk_from_freelist(prev);
+        auto size = get_chunk_size(prev) + get_chunk_size(ptr);
+        set_chunk_size(prev, size);
+        return prev;
+    }
+
+    [[nodiscard]] inline chunkptr merge_next_free_chunk(chunkptr ptr) {
+        auto next = next_free_chunk(ptr);
+        if (next == nullptr) return ptr;
+        unlink_chunk_from_freelist(next);
+        auto size = get_chunk_size(next) + get_chunk_size(ptr);
+        set_chunk_size(ptr, size);
+        return ptr;
+    }
+
     inline void chunk_to_smallbin(arena* ar, chunkptr ptr) {
         auto ptr_size = get_chunk_size(ptr);
         auto bin_idx = bin_index(ptr_size);
@@ -201,10 +219,7 @@ namespace memalloc {
             auto current_chunk = next_chunk;
             next_chunk = next_chunk->fd;
 
-            if (sz == get_chunk_size(current_chunk)) {
-                set_next_chunk_prev_inuse(current_chunk);
-                return current_chunk;
-            }
+            if (sz == get_chunk_size(current_chunk)) return current_chunk;
             sort_to_bin(ar, current_chunk);
         }
         // no candidate available
@@ -238,7 +253,7 @@ namespace memalloc {
             unlink_chunk_from_freelist(chunk);
             set_next_chunk_prev_inuse(chunk);
             // Fill tcache while we're here
-            int refill_count = 7;
+            int refill_count = TCACHE_FILL_COUNT - 1;
             auto current_chunk = bin->bk;
             while (current_chunk != bin && refill_count > 0) {
                 auto next_chunk = current_chunk->bk;
@@ -270,11 +285,14 @@ namespace memalloc {
         }
 
         auto chunk = get_from_unsortedbin(ar, sz);
-        if (chunk) return chunk;
+        if (chunk != nullptr) {
+            set_next_chunk_prev_inuse(chunk);
+            return chunk;
+        }
 
         // search larger (small) bins
         chunk = search_nextbins(ar, bin_idx);
-        if (!chunk) return nullptr;
+        if (chunk == nullptr) return nullptr;
 
         if (auto remainder = split_chunk(chunk, sz)) {
             set_prev_inuse(remainder);
@@ -287,18 +305,29 @@ namespace memalloc {
     // take from large bins
     [[nodiscard]] inline chunkptr large_size_chunk(arena* ar, const SIZET sz) {
         auto chunk = get_from_unsortedbin(ar, sz);
-        if (chunk) return chunk;
-
-        if (auto bin_idx = bin_index(sz); bin_has_chunks(ar, bin_idx)) {
-            chunk = bin_at(ar, bin_idx)->bk;
-            unlink_chunk_from_freelist(chunk);
-        } else {
-            // search larger (large) bins
-            chunk = search_nextbins(ar, bin_idx);
-            if (!chunk) return nullptr;
+        if (chunk != nullptr) {
+            set_next_chunk_prev_inuse(chunk);
+            return chunk;
         }
 
-        if (auto remainder = split_chunk(chunk, sz)) {
+        if (auto bin_idx = bin_index(sz); !bin_has_chunks(ar, bin_idx)) {
+            chunk = search_nextbins(ar, bin_idx);
+            if (!chunk) return nullptr;
+        } else {
+            chunk = bin_at(ar, bin_idx)->fd;
+            auto current_chunk = chunk;
+            while (sz < get_chunk_size(current_chunk)) {
+                current_chunk = current_chunk->fd_nextsize;
+                if (current_chunk == chunk) {
+                    chunk = current_chunk->bk_nextsize;
+                    break;
+                }
+            }
+            unlink_chunk_from_freelist(chunk);
+        }
+
+        if (get_chunk_size(chunk) - sz >= MIN_SIZE) {
+            auto remainder = split_chunk(chunk, sz);
             set_prev_inuse(remainder);
             if (ar->last_split_remainder) {
                 auto unsortedbin = bin_at(ar, 1);

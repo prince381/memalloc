@@ -62,6 +62,18 @@
     #include <intrin.h>
 #endif
 
+#if defined(_MSC_VER)
+    #define FORCE_INLINE __forceinline
+    #define NO_INLINE    __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+    #define FORCE_INLINE __attribute__((always_inline)) inline
+    #define NO_INLINE    __attribute__((noinline))
+#else
+    #define FORCE_INLINE inline
+    #define NO_INLINE
+#endif
+
+
 namespace memalloc {
 
     using SIZET = std::size_t;
@@ -81,7 +93,7 @@ namespace memalloc {
     using binptr = mem_chunk*;
 
     inline constexpr SIZET PTR_SIZE = sizeof(void*);
-    inline constexpr SIZET DEFAULT_PAGE_SIZE = 4096;
+    inline constexpr SIZET MIN_PAGE_SIZE = 4096;
     inline constexpr SIZET ALLOC_ALIGNMENT =
         alignof(std::max_align_t) == 16 ? alignof(std::max_align_t) : 2 * alignof(std::max_align_t);
     inline constexpr SIZET ALLOC_ALIGNMENT_MASK = ALLOC_ALIGNMENT - 1;
@@ -260,22 +272,32 @@ namespace memalloc {
 
         /* Top chunk (wilderness) trim threshold */
         alignas(CACHE_LINE_SIZE) std::atomic<SIZET> top_trim_threshold{DEFAULT_TOP_TRIM_THRESHOLD};
+
         /* Minimum allocation request serviced with mmap. */
         alignas(CACHE_LINE_SIZE) std::atomic<SIZET> mmap_threshold{MMAP_THRESHOLD_MIN};
+
         /* Number of mmaped regions that are live now. */
         alignas(CACHE_LINE_SIZE) std::atomic<UINT> n_mmaps{0};
+
         /* A latch: set once the user manually sets mmap_threshold, which
         disables the adaptive floating behavior. Manual overrides means
         "stop learning from frees".
         */
-        std::atomic<UINT8> no_dynamic_mmap_threshold{0};
+        std::atomic<bool> no_dynamic_mmap_threshold = false;
+
         /* Hard cap on the number of arenas the process can create. */
         std::atomic<UINT> arena_max{DEFAULT_MAX_ARENAS};
+
         /* A latch: set once the user manually sets arena_max.
         Creating arenas for new threads will depend on arena_max threshold
         and not arena_soft.
         */
-        std::atomic<UINT8> us_arena_max{0};
+        std::atomic<bool> us_arena_max = false;
+
+        /* Perturb byte: non-zero poison byte used to fill the user payload memory
+        after allocation and right before freeing
+        */
+        UINT8 perturb_byte{0};
 
         /*============= Read-only parameters =================*/
 

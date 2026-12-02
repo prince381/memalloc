@@ -3,6 +3,7 @@
 //
 #include <thread>
 #include <atomic>
+#include <cstring>
 
 #include "memalloc/memalloc.h"
 #include "memalloc_fwd.hpp"
@@ -60,21 +61,25 @@ namespace memalloc {
         }
     }
 
-    void memalloc_set_alloc_param(int param_id, size_t val) noexcept {
+    void memalloc_set_param(int param_id, size_t val) noexcept {
         switch (param_id) {
             case M_ARENA_MAX: {
                 params->arena_max.store(static_cast<UINT>(val), std::memory_order_release);
-                params->us_arena_max.store(1, std::memory_order_release);
+                params->us_arena_max.store(true, std::memory_order_release);
                 break;
             }
             case M_MMAP_THRESHOLD: {
                 params->mmap_threshold.store(val, std::memory_order_release);
-                params->no_dynamic_mmap_threshold.store(1, std::memory_order_release);
+                params->no_dynamic_mmap_threshold.store(true, std::memory_order_release);
                 break;
             }
             case M_TRIM_THRESHOLD: {
                 SIZET aligned_size = memalloc_alignup(val, ALLOC_ALIGNMENT);
                 params->top_trim_threshold.store(aligned_size, std::memory_order_release);
+                break;
+            }
+            case M_PERTURB: {
+                params->perturb_byte = static_cast<UINT8>(val);
                 break;
             }
             default:
@@ -93,7 +98,7 @@ namespace memalloc {
     }
 
     [[nodiscard]] void* memalloc_mmap_allocate(const SIZET size,
-                                    SIZET align = DEFAULT_PAGE_SIZE,
+                                    SIZET align = MIN_PAGE_SIZE,
                                     alloc_params* p = params) noexcept {
         if (p->n_mmaps.load(std::memory_order_acquire) == p->n_mmaps_max)
             return nullptr;
@@ -109,16 +114,23 @@ namespace memalloc {
 
     [[nodiscard]] void* memalloc_allocate(SIZET size) noexcept {
         auto aligned_size = request2size(size);
-        if (aligned_size <= TCACHE_MAX_SMALL_SIZE)
-            if (!tcache.empty_bin(aligned_size))
-                return tcache.pop(aligned_size);
+        void* ptr = nullptr;
 
-        if (aligned_size > params->mmap_threshold.load(std::memory_order_acquire))
-            return memalloc_mmap_allocate(aligned_size);
+        if (aligned_size <= TCACHE_MAX_SMALL_SIZE && !tcache.empty_bin(aligned_size)) {
+            ptr = tcache.pop(aligned_size);
+        } else if (aligned_size > params->mmap_threshold.load(std::memory_order_acquire)) {
+            ptr = memalloc_mmap_allocate(aligned_size);
+        } else {
+            auto chunk = arena_allocate(aligned_size, &tcache, params);
+            if (!chunk) return nullptr;
+            ptr = chunk2mem(chunk);
+        }
 
-        auto chunk = allocate_from_arena(aligned_size, &tcache, params);
-        if (!chunk) return nullptr;
-        return chunk2mem(chunk);
+        if (ptr == nullptr) return nullptr;
+        if (params->perturb_byte != 0) [[unlikely]] {
+            std::memset(ptr, params->perturb_byte ^ 0xFF, memalloc_usable_size(ptr));
+        }
+        return ptr;
     }
 
     void memalloc_free(void* ptr) noexcept {
@@ -126,14 +138,35 @@ namespace memalloc {
         auto chunk = mem2chunk(ptr);
         check_alignment(chunk);
         auto size = get_chunk_size(chunk);
-        if (size <= TCACHE_MAX_SMALL_SIZE) {
-            if (!tcache.is_full(size))
-                tcache.push(chunk);   // push will abort the program if it detects a double-free
-        } else {
-            if (is_mmaped(chunk)) {
 
+        if (size <= TCACHE_MAX_SMALL_SIZE) {
+            tcache.double_free_abort(ptr);
+            if (!tcache.is_full(size)) {
+                if (params->perturb_byte != 0) [[unlikely]] {
+                    std::memset(ptr, params->perturb_byte, memalloc_usable_size(ptr));
+                }
+                tcache.push(chunk);
+                return;
             }
         }
+        if (is_mmaped(chunk)) {
+            release_mem(chunk, size);
+            if (params->no_dynamic_mmap_threshold.load(std::memory_order_acquire)) return;
+            if (auto threshold = params->mmap_threshold.load(std::memory_order_acquire);
+                size > threshold && size < MMAP_THRESHOLD_MAX
+            ) {
+                params->mmap_threshold.store(threshold, std::memory_order_release);
+                auto trim_threshold = params->top_trim_threshold.load(std::memory_order_acquire);
+                while (!params->top_trim_threshold.compare_exchange_weak(
+                    trim_threshold, trim_threshold * 2,
+                    std::memory_order_release, std::memory_order_relaxed)) {}
+            }
+        }
+        arena_deallocate(chunk, params);
+    }
+
+    int memalloc_trim(const SIZET pad) noexcept {
+        return per_arena_heap_trim(pad);
     }
 
     const char* version_string() noexcept {

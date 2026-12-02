@@ -7,9 +7,10 @@
 
 #include <cstddef>
 #include <type_traits>
-#include <random>
 
 namespace memalloc {
+    using SIZET = size_t;
+
     [[nodiscard]] const char* version_string() noexcept;
 
     [[nodiscard]] int version() noexcept;
@@ -34,11 +35,12 @@ namespace memalloc {
 
     inline constexpr int M_ARENA_MAX = 0x1;
     inline constexpr int M_MMAP_THRESHOLD = 0x2;
+    inline constexpr int M_PERTURB = 0x3;
     inline constexpr int M_TRIM_THRESHOLD = 0x4;
 
     void memalloc_ensure_init() noexcept;
 
-    void memalloc_set_alloc_param(int, std::size_t) noexcept;
+    void memalloc_set_param(int, std::size_t) noexcept;
 
     [[nodiscard]] std::size_t memalloc_usable_size(void*) noexcept;
 
@@ -46,7 +48,7 @@ namespace memalloc {
 
     void memalloc_free(const void*) noexcept;
 
-    using SIZET = size_t;
+    int memalloc_trim(SIZET) noexcept;
 
     struct init_state {
         std::uintptr_t key;

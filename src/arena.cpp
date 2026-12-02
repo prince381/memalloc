@@ -12,6 +12,8 @@
   #include <pthread.h>
 #endif
 
+#include <cmath>
+
 #include "os_module.hpp"
 #include "bin.hpp"
 #include "arena.hpp"
@@ -97,7 +99,7 @@ namespace {
         if (!ptr) return nullptr;
 
         auto commit_size = sizeof(arena) + ARENA_TOP_SIZE;
-        commit_size = (commit_size + (DEFAULT_PAGE_SIZE - 1)) & ~(DEFAULT_PAGE_SIZE - 1);
+        commit_size = (commit_size + (MIN_PAGE_SIZE - 1)) & ~(MIN_PAGE_SIZE - 1);
         if (!commit_mem(ptr, commit_size)) {
             release_mem(ptr, heap_size);
             return nullptr;
@@ -182,13 +184,13 @@ namespace {
         auto current_heap_size = get_chunk_size(ar->top);
         auto heap_end = reinterpret_cast<char*>(ar->top) + current_heap_size;
         auto sys_page_size = sys_hw_info()->page_size;
-        SIZET grow_size = (requested - current_heap_size) + (sys_page_size - 1);
-        grow_size = grow_size & ~(sys_page_size - 1);
+        SIZET grow_size = requested - current_heap_size;
+        grow_size = (grow_size + (sys_page_size - 1)) & ~(sys_page_size - 1);
         grow_size = max(grow_size, DEFAULT_TOP_PAD);
 
         if (
-            ar->system_mem + grow_size > MAX_ARENA_HEAP_SIZE ||
-            !commit_mem(static_cast<void*>(heap_end), grow_size)
+             ar->system_mem + grow_size > MAX_ARENA_HEAP_SIZE ||
+            !commit_mem(heap_end, grow_size)
         ) return false;
 
         ar->top->mchunk_size = grow_size + current_heap_size;
@@ -197,14 +199,34 @@ namespace {
         ar->max_system_mem = max(ar->system_mem, ar->max_system_mem);
         return true;
     }
+
+    FORCE_INLINE void trim_arena_heap(arena* ar, const alloc_params* params) noexcept {
+        if (ar == nullptr) [[unlikely]] { return; }
+        auto heap_size = get_chunk_size(ar->top);
+        if (
+            auto trim_threshold = params->top_trim_threshold.load(std::memory_order_acquire);
+            heap_size > trim_threshold + MIN_SIZE
+        ) {
+            auto min_release = params->top_pad;
+            auto releasable = static_cast<SIZET>(
+                std::floor((heap_size - trim_threshold - MIN_SIZE) / min_release)) * min_release;
+            releasable &= ~(MIN_PAGE_SIZE - 1);
+            if (releasable >= min_release) {
+                auto new_top_size = heap_size - releasable;
+                decommit_mem(reinterpret_cast<char*>(ar->top) + new_top_size, releasable);
+                set_chunk_size(ar->top, new_top_size);
+                ar->system_mem -= releasable;
+            }
+        }
+    }
 }
 
     void init_thread_exit_arena_detacher_hook() noexcept {
 #if defined(_WIN32)
-    t_exit_key = FlsAlloc(&on_thread_exit_detach_arena);
+        t_exit_key = FlsAlloc(&on_thread_exit_detach_arena);
 #else
-    if (pthread_key_create(&t_exit_key, &on_thread_exit_detach_arena) == 0)
-        t_exit_key_ready = true;
+        if (pthread_key_create(&t_exit_key, &on_thread_exit_detach_arena) == 0)
+            t_exit_key_ready = true;
 #endif
     }
 
@@ -239,7 +261,8 @@ namespace {
 
     void bind_tcache(tcache_perthread* tcache) noexcept { bounded_tcache = tcache; }
 
-    [[nodiscard]] chunkptr allocate_from_arena(SIZET sz, tcache_perthread* tcache, const alloc_params* params) noexcept {
+    [[nodiscard]] chunkptr arena_allocate(SIZET sz, tcache_perthread* tcache,
+                                                const alloc_params* params) noexcept {
         auto ar = get_arena(params);
         chunkptr chunk = sz < MIN_LARGE_SIZE ? exact_size_chunk(ar, sz, tcache) : large_size_chunk(ar, sz);
         if (chunk == nullptr) {
@@ -259,6 +282,93 @@ namespace {
         if (bounded_tcache == nullptr) bounded_tcache = tcache;
         ar->arena_lock.unlock();
         return chunk;
+    }
+
+    void arena_deallocate(chunkptr chunk, const alloc_params* params) noexcept {
+        static constexpr char abort_msg[] = "attempted to free an invalid/already-freed chunk: aborting program...";
+        auto ar = get_arena(chunk);
+        if (ar == nullptr) memalloc_fatal(abort_msg, sizeof(abort_msg) - 1);
+
+        auto top_chunk = ar->top;
+        if (chunk == top_chunk) memalloc_fatal(abort_msg, sizeof(abort_msg) - 1);
+
+        auto csize = get_chunk_size(chunk);
+        auto heap_start = reinterpret_cast<char*>(ar->heap_start);
+        auto heap_end = reinterpret_cast<char*>(top_chunk) + get_chunk_size(top_chunk);
+        auto raw_ptr = reinterpret_cast<char*>(chunk);
+        if (!(raw_ptr >= heap_start && raw_ptr + csize < heap_end))
+            memalloc_fatal(abort_msg, sizeof(abort_msg) - 1);
+
+        auto next_chunk = reinterpret_cast<chunkptr>(raw_ptr + csize);
+        if (next_chunk == top_chunk) {
+            if (raw_ptr > heap_start) chunk = merge_prev_free_chunk(chunk);
+            auto top_size = get_chunk_size(top_chunk) + get_chunk_size(chunk);
+            ar->top = chunk;
+            ar->top->mchunk_size = top_size;
+            set_prev_inuse(ar->top);
+            trim_arena_heap(ar, params);
+            ar->arena_lock.unlock();
+            return;
+        }
+
+        if (!prev_inuse(next_chunk)) memalloc_fatal(abort_msg, sizeof(abort_msg) - 1);
+        if (raw_ptr > heap_start) chunk = merge_prev_free_chunk(chunk);
+        chunk = merge_next_free_chunk(chunk);
+        csize = get_chunk_size(chunk);
+
+        if (params->perturb_byte != 0) [[unlikely]] {
+            std::memset(chunk2mem(chunk), params->perturb_byte, csize - sizeof(SIZET));
+        }
+        clear_next_chunk_prev_inuse(chunk);
+        set_next_chunk_prev_size(chunk);
+        if (get_chunk_size(chunk) < MIN_LARGE_SIZE) {
+            chunk_to_smallbin(ar, chunk);
+            ar->arena_lock.unlock();
+            return;
+        }
+        binptr unsorted_bin = bin_at(ar, 1);
+        chunk->fd = unsorted_bin->fd;
+        unsorted_bin->fd->bk = chunk;
+        chunk->bk = unsorted_bin;
+        unsorted_bin->fd = chunk;
+        ar->arena_lock.unlock();
+    }
+
+    int per_arena_heap_trim(const SIZET pad) noexcept {
+        int result = 0;
+        std::shared_lock<std::shared_mutex> g_arena_list_lock(g_arena_list_mtx);
+        auto keep_size = pad + MIN_SIZE;
+        auto current_ar = g_arena_list;
+        std::unique_lock<std::mutex> ar_lock(current_ar->arena_lock);
+
+        while (current_ar != nullptr) {
+            auto next_ar = current_ar->next;
+            auto top_size = get_chunk_size(current_ar->top);
+
+            if (top_size <= keep_size) {
+                if (next_ar != nullptr) {
+                    std::unique_lock<std::mutex> next_ar_lock(next_ar->arena_lock);
+                    ar_lock = std::move(next_ar_lock);
+                } else { ar_lock.unlock(); }
+                current_ar = next_ar;
+                continue;
+            }
+
+            auto release = (top_size - keep_size) & ~(MIN_PAGE_SIZE - 1);
+            auto new_top_size = top_size - release;
+            if (decommit_mem(reinterpret_cast<char*>(current_ar->top) + new_top_size, release))
+                result = 1;
+            set_chunk_size(current_ar->top, new_top_size);
+            current_ar->system_mem -= release;
+
+            if (next_ar != nullptr) {
+                std::unique_lock<std::mutex> next_ar_lock(next_ar->arena_lock);
+                ar_lock = std::move(next_ar_lock);
+            } else { ar_lock.unlock(); }
+
+            current_ar = next_ar;
+        }
+        return result;
     }
 
 }

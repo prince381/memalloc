@@ -58,21 +58,21 @@ namespace memalloc {
         return (ptr->mchunk_size & NON_MAIN_ARENA) != 0;
     }
 
-    inline void set_next_chunk_prev_inuse(chunkptr ptr) {
+    inline void set_next_chunk_prev_inuse(chunkptr ptr) {       // Allocation path
         auto sz = get_chunk_size(ptr);
         auto np_chunk = reinterpret_cast<chunkptr>(
             reinterpret_cast<char*>(ptr) + sz);
         set_prev_inuse(np_chunk);
     }
 
-    inline void clear_next_chunk_prev_inuse(chunkptr ptr) {
+    inline void clear_next_chunk_prev_inuse(chunkptr ptr) {     // Deallocation path
         auto sz = get_chunk_size(ptr);
         auto np_chunk = reinterpret_cast<chunkptr>(
             reinterpret_cast<char*>(ptr) + sz);
         clear_prev_inuse(np_chunk);
     }
 
-    inline void set_next_chunk_prev_size(chunkptr ptr) {
+    inline void set_next_chunk_prev_size(chunkptr ptr) {        // Deallocation path
         auto sz = get_chunk_size(ptr);
         auto np_chunk = reinterpret_cast<chunkptr>(
             reinterpret_cast<char*>(ptr) + sz);
@@ -113,9 +113,8 @@ namespace memalloc {
 
     [[nodiscard]] inline chunkptr prev_free_chunk(chunkptr ptr) {
         if (prev_inuse(ptr)) return nullptr;
-        auto prev_size = ptr->mchunk_prev_size;
         return reinterpret_cast<chunkptr>(
-            reinterpret_cast<char*>(ptr) - prev_size);
+            reinterpret_cast<char*>(ptr) - ptr->mchunk_prev_size);
     }
 
     // Returns the masked size of the previous physical chunk if free
@@ -135,7 +134,8 @@ namespace memalloc {
         static_assert((ALLOC_ALIGNMENT & ALLOC_ALIGNMENT_MASK) == 0, "Alignment must be a power of two");
         if (
             (reinterpret_cast<std::uintptr_t>(ptr) & ALLOC_ALIGNMENT_MASK) != 0 ||
-            (get_chunk_size(ptr) & ALLOC_ALIGNMENT_MASK) != 0
+            (get_chunk_size(ptr) & ALLOC_ALIGNMENT_MASK) != 0 ||
+            get_chunk_size(ptr) < MIN_SIZE
         ) [[unlikely]] {
             static constexpr char msg[] = "unaligned chunk: memory corrupted";
             memalloc_fatal(msg, sizeof(msg) - 1);

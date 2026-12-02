@@ -90,8 +90,8 @@ namespace memalloc {
 #endif
     }
 
-    [[nodiscard]] void* reserve_and_commit(const SIZET rsize, const SIZET csize, const SIZET alignment) noexcept
-    {
+    [[nodiscard]] void* reserve_and_commit(const SIZET rsize, const SIZET csize,
+                                            const SIZET alignment) noexcept {
 #if defined(_WIN32)
         auto ptr = reserve(rsize, alignment);
         if (!ptr) return nullptr;
