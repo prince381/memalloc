@@ -18,9 +18,11 @@ namespace memalloc {
 
     void bind_tcache(tcache_perthread* tcache) noexcept;
 
-    [[nodiscard]] chunkptr arena_allocate(SIZET, tcache_perthread*, const alloc_params*) noexcept;
+    [[nodiscard]] chunkptr arena_allocate_chunk(SIZET, tcache_perthread*, const alloc_params*) noexcept;
 
-    void arena_deallocate(chunkptr, const alloc_params*) noexcept;
+    [[nodiscard]] bool grow_chunk_in_place(chunkptr, SIZET) noexcept;
+
+    void arena_deallocate_chunk(chunkptr, const alloc_params*) noexcept;
 
     int per_arena_heap_trim(SIZET) noexcept;
 

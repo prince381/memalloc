@@ -4,6 +4,7 @@
 #include <thread>
 #include <atomic>
 #include <cstring>
+#include <cerrno>
 
 #include "memalloc/memalloc.h"
 #include "memalloc_fwd.hpp"
@@ -88,9 +89,9 @@ namespace memalloc {
     }
 
     [[nodiscard]] std::size_t memalloc_usable_size(void* ptr) noexcept {
-        if (!ptr) return 0;
+        if (ptr == nullptr) return 0;
         auto chunk = mem2chunk(ptr);
-        check_alignment(chunk);
+        mem_chunk_validate(chunk);
         auto size = get_chunk_size(chunk);
         if (is_mmaped(chunk))
             return size - CHUNK_MEM_OFFSET;
@@ -98,11 +99,10 @@ namespace memalloc {
     }
 
     [[nodiscard]] void* memalloc_mmap_allocate(const SIZET size,
-                                    SIZET align = MIN_PAGE_SIZE,
                                     alloc_params* p = params) noexcept {
         if (p->n_mmaps.load(std::memory_order_acquire) == p->n_mmaps_max)
             return nullptr;
-        auto ptr = acquire_mem(size, align);
+        auto ptr = acquire_mem(size, MIN_PAGE_SIZE);
         if (!ptr) return nullptr;
         auto chunk = static_cast<chunkptr>(ptr);
         set_chunk_size(chunk, size);
@@ -113,7 +113,11 @@ namespace memalloc {
     }
 
     [[nodiscard]] void* memalloc_allocate(SIZET size) noexcept {
-        auto aligned_size = request2size(size);
+        SIZET aligned_size;
+        if (!checked_request2size(size, &aligned_size)) {
+            errno = ENOMEM;
+            return nullptr;
+        }
         void* ptr = nullptr;
 
         if (aligned_size <= TCACHE_MAX_SMALL_SIZE && !tcache.empty_bin(aligned_size)) {
@@ -121,7 +125,7 @@ namespace memalloc {
         } else if (aligned_size > params->mmap_threshold.load(std::memory_order_acquire)) {
             ptr = memalloc_mmap_allocate(aligned_size);
         } else {
-            auto chunk = arena_allocate(aligned_size, &tcache, params);
+            auto chunk = arena_allocate_chunk(aligned_size, &tcache, params);
             if (!chunk) return nullptr;
             ptr = chunk2mem(chunk);
         }
@@ -136,7 +140,7 @@ namespace memalloc {
     void memalloc_free(void* ptr) noexcept {
         if (ptr == nullptr) return;
         auto chunk = mem2chunk(ptr);
-        check_alignment(chunk);
+        mem_chunk_validate(chunk);
         auto size = get_chunk_size(chunk);
 
         if (size <= TCACHE_MAX_SMALL_SIZE) {
@@ -162,7 +166,40 @@ namespace memalloc {
                     std::memory_order_release, std::memory_order_relaxed)) {}
             }
         }
-        arena_deallocate(chunk, params);
+        arena_deallocate_chunk(chunk, params);
+    }
+
+    void* memalloc_reallocate(void * ptr, SIZET new_size) noexcept {
+        if (ptr == nullptr) return memalloc_allocate(new_size);
+        if (new_size == 0) {
+            memalloc_free(ptr);
+            return nullptr;
+        }
+        SIZET nb;
+        if (!checked_request2size(new_size, &nb)) {
+            errno = ENOMEM;
+            return nullptr;
+        }
+        auto chunk = mem2chunk(ptr);
+        mem_chunk_validate(chunk);
+
+        // TODO: handle resizing for mmapped chunks
+
+        if (nb <= get_chunk_size(chunk)) {
+            if (auto remainder = split_chunk(chunk, nb); remainder != nullptr) {
+                set_prev_inuse(remainder);
+                memalloc_free(chunk2mem(remainder));
+            }
+            return ptr;
+        }
+        // try and grow in place by absorbing forward neighbor or top chunk
+        if (grow_chunk_in_place(chunk, nb)) return chunk2mem(chunk);
+
+        auto new_ptr = memalloc_allocate(new_size);
+        if (new_ptr == nullptr) return nullptr;
+        std::memcpy(new_ptr, ptr, min(memalloc_usable_size(ptr), new_size));
+        memalloc_free(ptr);
+        return new_ptr;
     }
 
     int memalloc_trim(const SIZET pad) noexcept {

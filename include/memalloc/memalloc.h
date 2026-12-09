@@ -46,6 +46,8 @@ namespace memalloc {
 
     [[nodiscard]] void* memalloc_allocate(std::size_t) noexcept;
 
+    [[nodiscard]] void* memalloc_reallocate(void*, std::size_t) noexcept;
+
     void memalloc_free(const void*) noexcept;
 
     int memalloc_trim(SIZET) noexcept;

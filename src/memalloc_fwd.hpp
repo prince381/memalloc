@@ -93,6 +93,7 @@ namespace memalloc {
     using binptr = mem_chunk*;
 
     inline constexpr SIZET PTR_SIZE = sizeof(void*);
+    inline constexpr SIZET MAX_REQUEST = PTRDIFF_MAX;
     inline constexpr SIZET MIN_PAGE_SIZE = 4096;
     inline constexpr SIZET ALLOC_ALIGNMENT =
         alignof(std::max_align_t) == 16 ? alignof(std::max_align_t) : 2 * alignof(std::max_align_t);

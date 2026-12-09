@@ -164,19 +164,33 @@ namespace {
         return shared_ar;
     }
 
-    // ReSharper disable once CppDeclaratorNeverUsed
-    [[nodiscard]] arena* get_arena(chunkptr ptr) noexcept {
-        // ==== Used in the free path ====
-        if (!ptr) return nullptr;
-        check_alignment(ptr);
+    void validate_chunk_in_arena(chunkptr chunk, const arena* ar) noexcept {
+        static constexpr char abort_msg[] = "program memory corrupted: aborting program...";
+        if (ar == nullptr) memalloc_fatal(abort_msg, sizeof(abort_msg) - 1);
+
+        auto csize = get_chunk_size(chunk);
+        auto heap_start = reinterpret_cast<char*>(ar->heap_start);
+        auto heap_end = reinterpret_cast<char*>(ar->top) + get_chunk_size(ar->top);
+        if (
+            auto raw_ptr = reinterpret_cast<char*>(chunk);
+            !(raw_ptr >= heap_start && raw_ptr + csize < heap_end)
+        ) {
+            memalloc_fatal(abort_msg, sizeof(abort_msg) - 1);
+        }
+    }
+
+    [[nodiscard]] arena* get_chunk_arena(chunkptr ptr) noexcept {
         if (non_main_arena(ptr)) {
             const auto raw_addr = reinterpret_cast<std::uintptr_t>(ptr);
             std::uintptr_t base_addr = raw_addr & ~(MAX_ARENA_HEAP_SIZE - 1);
             auto ar = reinterpret_cast<arena*>(base_addr);
             ar->arena_lock.lock();
+            mem_chunk_validate(ar->top);
+            validate_chunk_in_arena(ptr, ar);
             return ar;
         }
         main_arena.arena_lock.lock();
+        validate_chunk_in_arena(ptr, &main_arena);
         return &main_arena;
     }
 
@@ -261,14 +275,17 @@ namespace {
 
     void bind_tcache(tcache_perthread* tcache) noexcept { bounded_tcache = tcache; }
 
-    [[nodiscard]] chunkptr arena_allocate(SIZET sz, tcache_perthread* tcache,
+    [[nodiscard]] chunkptr arena_allocate_chunk(SIZET sz, tcache_perthread* tcache,
                                                 const alloc_params* params) noexcept {
         auto ar = get_arena(params);
         chunkptr chunk = sz < MIN_LARGE_SIZE ? exact_size_chunk(ar, sz, tcache) : large_size_chunk(ar, sz);
         if (chunk == nullptr) {
             auto top_size = get_chunk_size(ar->top);
             if (top_size - sz < MIN_SIZE)
-                if (!grow_arena_heap(ar, sz)) return nullptr;
+                if (!grow_arena_heap(ar, sz)) {
+                    ar->arena_lock.unlock();
+                    return nullptr;
+                }
 
             top_size = get_chunk_size(ar->top);
             chunk = ar->top;
@@ -284,24 +301,60 @@ namespace {
         return chunk;
     }
 
-    void arena_deallocate(chunkptr chunk, const alloc_params* params) noexcept {
-        static constexpr char abort_msg[] = "attempted to free an invalid/already-freed chunk: aborting program...";
-        auto ar = get_arena(chunk);
-        if (ar == nullptr) memalloc_fatal(abort_msg, sizeof(abort_msg) - 1);
+    [[nodiscard]] bool grow_chunk_in_place(chunkptr chunk, SIZET sz) noexcept {
+        auto ar = get_chunk_arena(chunk);
+        auto top_chunk = ar->top;
+        auto csize = get_chunk_size(chunk);
 
+        if (auto next = reinterpret_cast<chunkptr>(reinterpret_cast<char*>(chunk) + csize);
+            next == top_chunk) {
+            if (csize + get_chunk_size(top_chunk) < sz + MIN_SIZE) return false;
+            auto grow_size = sz - csize;
+            auto new_top_size = get_chunk_size(top_chunk) - grow_size;
+            ar->top = reinterpret_cast<chunkptr>(reinterpret_cast<char*>(ar->top) + grow_size);
+            ar->top->mchunk_size = new_top_size;
+            set_prev_inuse(ar->top);
+            set_chunk_size(chunk, sz);
+            ar->arena_lock.unlock();
+            return true;
+        }
+
+        auto next_free = next_free_chunk(chunk);
+        if (next_free == nullptr || get_chunk_size(next_free) + csize < sz) {
+            ar->arena_lock.unlock();
+            return false;
+        }
+
+        unlink_chunk_from_freelist(next_free);
+        csize += get_chunk_size(next_free);
+        set_chunk_size(chunk, csize);
+
+        if (csize - sz >= MIN_SIZE) {
+            auto remainder = split_chunk(chunk, sz);
+            set_prev_inuse(remainder);
+            binptr unsorted_bin = bin_at(ar, 1);
+            remainder->fd = unsorted_bin->fd;
+            unsorted_bin->fd->bk = remainder;
+            remainder->bk = unsorted_bin;
+            unsorted_bin->fd = remainder;
+        }
+
+        ar->arena_lock.unlock();
+        return true;
+    }
+
+    void arena_deallocate_chunk(chunkptr chunk, const alloc_params* params) noexcept {
+        static constexpr char abort_msg[] = "double-free attempted: aborting program...";
+        auto ar = get_chunk_arena(chunk);
         auto top_chunk = ar->top;
         if (chunk == top_chunk) memalloc_fatal(abort_msg, sizeof(abort_msg) - 1);
 
         auto csize = get_chunk_size(chunk);
-        auto heap_start = reinterpret_cast<char*>(ar->heap_start);
-        auto heap_end = reinterpret_cast<char*>(top_chunk) + get_chunk_size(top_chunk);
         auto raw_ptr = reinterpret_cast<char*>(chunk);
-        if (!(raw_ptr >= heap_start && raw_ptr + csize < heap_end))
-            memalloc_fatal(abort_msg, sizeof(abort_msg) - 1);
-
         auto next_chunk = reinterpret_cast<chunkptr>(raw_ptr + csize);
+
         if (next_chunk == top_chunk) {
-            if (raw_ptr > heap_start) chunk = merge_prev_free_chunk(chunk);
+            if (raw_ptr > reinterpret_cast<char*>(ar->heap_start)) chunk = merge_prev_free_chunk(chunk);
             auto top_size = get_chunk_size(top_chunk) + get_chunk_size(chunk);
             ar->top = chunk;
             ar->top->mchunk_size = top_size;
@@ -312,7 +365,8 @@ namespace {
         }
 
         if (!prev_inuse(next_chunk)) memalloc_fatal(abort_msg, sizeof(abort_msg) - 1);
-        if (raw_ptr > heap_start) chunk = merge_prev_free_chunk(chunk);
+        if (raw_ptr > reinterpret_cast<char*>(ar->heap_start))
+            chunk = merge_prev_free_chunk(chunk);
         chunk = merge_next_free_chunk(chunk);
         csize = get_chunk_size(chunk);
 

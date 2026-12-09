@@ -85,6 +85,12 @@ namespace memalloc {
         return max(total, MIN_SIZE);
     }
 
+    [[nodiscard]] inline bool checked_request2size(const SIZET req, SIZET* nb) {
+        if (req > MAX_REQUEST) return false;
+        *nb = request2size(req);
+        return true;
+    }
+
     [[nodiscard]] inline void* chunk2mem(chunkptr ptr) {
         return reinterpret_cast<char*>(ptr) + CHUNK_MEM_OFFSET;
     }
@@ -130,9 +136,10 @@ namespace memalloc {
         return get_chunk_size(np_chunk);
     }
 
-    inline void check_alignment(chunkptr ptr) noexcept {
+    inline void mem_chunk_validate(chunkptr ptr) noexcept {
         static_assert((ALLOC_ALIGNMENT & ALLOC_ALIGNMENT_MASK) == 0, "Alignment must be a power of two");
         if (
+            ptr == nullptr ||
             (reinterpret_cast<std::uintptr_t>(ptr) & ALLOC_ALIGNMENT_MASK) != 0 ||
             (get_chunk_size(ptr) & ALLOC_ALIGNMENT_MASK) != 0 ||
             get_chunk_size(ptr) < MIN_SIZE
@@ -144,7 +151,7 @@ namespace memalloc {
 
     /* Validates a free chunk. Aborts the program if memory is deemed corrupted. */
     inline void validate_free_chunk(chunkptr ptr) {
-        check_alignment(ptr);
+        mem_chunk_validate(ptr);
         auto ptr_size = get_chunk_size(ptr);
         auto next = reinterpret_cast<chunkptr>(
             reinterpret_cast<char*>(ptr) + ptr_size);

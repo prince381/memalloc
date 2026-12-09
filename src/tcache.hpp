@@ -56,7 +56,7 @@ namespace memalloc {
             if (next_entry) {
                 auto ptr = reinterpret_cast<chunkptr>(
                     reinterpret_cast<char*>(next_entry) - CHUNK_MEM_OFFSET);
-                check_alignment(ptr);
+                mem_chunk_validate(ptr);
             }
             entry->key = 0;
             entry->next = nullptr;

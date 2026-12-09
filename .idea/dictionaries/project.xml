@@ -19,6 +19,7 @@
       <w>randn</w>
       <w>randreal</w>
       <w>sizet</w>
+      <w>smallbin</w>
       <w>smallsize</w>
       <w>tcacheptr</w>
       <w>unsortedbin</w>
