@@ -6,7 +6,7 @@
 #include <print>
 #include <string_view>
 #include <utility>
-#include "memalloc/memalloc.h"
+#include "memalloc/memalloc.hpp"
 
 TEST(Version, StringIsNotEmpty) {
     EXPECT_FALSE(std::string_view{memalloc::version_string()}.empty());

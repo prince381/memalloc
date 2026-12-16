@@ -1,8 +1,8 @@
 //
 // Created by prince-debian on 11/16/26.
 //
-#ifndef APP_TCACHE_H
-#define APP_TCACHE_H
+#ifndef APP_TCACHE_HPP
+#define APP_TCACHE_HPP
 
 #include "memalloc_fwd.hpp"
 #include "chunk.hpp"
@@ -53,11 +53,7 @@ namespace memalloc {
             if (entries[idx] == nullptr) return nullptr;
             auto entry = entries[idx];
             auto next_entry = reveal_next(entry);
-            if (next_entry) {
-                auto ptr = reinterpret_cast<chunkptr>(
-                    reinterpret_cast<char*>(next_entry) - CHUNK_MEM_OFFSET);
-                mem_chunk_validate(ptr);
-            }
+            if (next_entry) mem_chunk_validate(next_entry);
             entry->key = 0;
             entry->next = nullptr;
             counts[idx]--;

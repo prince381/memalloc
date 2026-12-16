@@ -5,7 +5,7 @@
 #include <vector>
 #include <cstdlib>
 
-#include "memalloc/memalloc.h"
+#include "memalloc/memalloc.hpp"
 
 // Pattern 1: allocate then immediately free a fixed-size block (malloc/free).
 static void BM_MallocFree_Fixed(benchmark::State& state) {

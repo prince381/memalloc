@@ -136,13 +136,13 @@ namespace memalloc {
         return get_chunk_size(np_chunk);
     }
 
-    inline void mem_chunk_validate(chunkptr ptr) noexcept {
+    inline void mem_chunk_validate(void* ptr) noexcept {
         static_assert((ALLOC_ALIGNMENT & ALLOC_ALIGNMENT_MASK) == 0, "Alignment must be a power of two");
-        if (
-            ptr == nullptr ||
-            (reinterpret_cast<std::uintptr_t>(ptr) & ALLOC_ALIGNMENT_MASK) != 0 ||
-            (get_chunk_size(ptr) & ALLOC_ALIGNMENT_MASK) != 0 ||
-            get_chunk_size(ptr) < MIN_SIZE
+        if (auto chunk = mem2chunk(ptr);
+            chunk == nullptr ||
+            (reinterpret_cast<std::uintptr_t>(chunk) & ALLOC_ALIGNMENT_MASK) != 0 ||
+            (get_chunk_size(chunk) & ALLOC_ALIGNMENT_MASK) != 0 ||
+            get_chunk_size(chunk) < MIN_SIZE
         ) [[unlikely]] {
             static constexpr char msg[] = "unaligned chunk: memory corrupted";
             memalloc_fatal(msg, sizeof(msg) - 1);
@@ -151,7 +151,6 @@ namespace memalloc {
 
     /* Validates a free chunk. Aborts the program if memory is deemed corrupted. */
     inline void validate_free_chunk(chunkptr ptr) {
-        mem_chunk_validate(ptr);
         auto ptr_size = get_chunk_size(ptr);
         auto next = reinterpret_cast<chunkptr>(
             reinterpret_cast<char*>(ptr) + ptr_size);

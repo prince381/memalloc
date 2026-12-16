@@ -2,6 +2,7 @@
     #include <sys/mman.h>
 #endif
 #include <atomic>
+#include <cassert>
 
 #include "os_module.hpp"
 
@@ -45,22 +46,32 @@ namespace memalloc {
     }
 
     [[nodiscard]] void* reserve_mem(SIZET size, const SIZET alignment) noexcept {
-        void* raw_ptr;
-        SIZET total_reservation = size + alignment;
+        auto page = sys_hw_info()->page_size;
+        assert(alignment && (alignment & (alignment - 1)) == 0);
+        assert(alignment >= page && alignment % page == 0);
+        assert(size % page == 0);
 #if defined(_WIN32)
-        raw_ptr = VirtualAlloc(nullptr, total_reservation, MEM_RESERVE, PAGE_NOACCESS);
-        if (raw_ptr == nullptr) return nullptr;
-        auto raw_addr = reinterpret_cast<std::uintptr_t>(raw_ptr);
-        std::uintptr_t aligned_addr = (raw_addr + (alignment - 1)) & ~(alignment - 1);
-        VirtualFree(raw_ptr, 0, MEM_RELEASE);
-        raw_ptr = VirtualAlloc(
-            reinterpret_cast<void*>(aligned_addr),
+        SIZET allocation_granularity = 64 * 1024;
+        if (alignment <= allocation_granularity)
+            return VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS);
+
+        MEM_ADDRESS_REQUIREMENTS req{};
+        req.Alignment = alignment;
+
+        MEM_EXTENDED_PARAMETER param{};
+        param.Type = MemExtendedParameterAddressRequirements;
+        param.Pointer = &req;
+
+        return VirtualAlloc2(
+            nullptr,
+            nullptr,
             size,
             MEM_RESERVE,
-            PAGE_NOACCESS
-        );
+            PAGE_NOACCESS,
+            &param, 1);
 #else
-        raw_ptr = mmap(
+        SIZET total_reservation = size + alignment;
+        void* raw_ptr = mmap(
             nullptr,
             total_reservation,
             PROT_NONE,
@@ -77,8 +88,8 @@ namespace memalloc {
             munmap(reinterpret_cast<void*>(aligned_addr + size), trail_padding);
 
         raw_ptr = reinterpret_cast<void*>(aligned_addr);
-#endif
         return raw_ptr;
+#endif
     }
 
     bool commit_mem(void* ptr, SIZET size) noexcept {
@@ -88,24 +99,6 @@ namespace memalloc {
 #else
         return mprotect(ptr, size, PROT_READ | PROT_WRITE) == 0;
 #endif
-    }
-
-    [[nodiscard]] void* reserve_and_commit(const SIZET rsize, const SIZET csize,
-                                            const SIZET alignment) noexcept {
-#if defined(_WIN32)
-        auto ptr = reserve(rsize, alignment);
-        if (!ptr) return nullptr;
-        return VirtualAlloc(ptr, csize, MEM_COMMIT, PAGE_READWRITE);
-#else
-        auto ptr = reserve_mem(rsize, alignment);
-        if (!ptr) return nullptr;
-        if (mprotect(ptr, csize, PROT_READ | PROT_WRITE) != 0) return nullptr;
-        return ptr;
-#endif
-    }
-
-    [[nodiscard]] void* acquire_mem(const SIZET size, const SIZET alignment) noexcept {
-        return reserve_and_commit(size, size, alignment);
     }
 
     bool decommit_mem(void* ptr, SIZET size) noexcept {
@@ -126,5 +119,34 @@ namespace memalloc {
         munmap(ptr, size);
 #endif
     }
+
+    [[nodiscard]] void* reserve_and_commit(const SIZET rsize,
+                    const SIZET csize, const SIZET alignment) noexcept {
+        auto ptr = reserve_mem(rsize, alignment);
+        if (!ptr) return nullptr;
+        if (!commit_mem(ptr, csize)) {
+            release_mem(ptr, rsize);
+            return nullptr;
+        }
+        return ptr;
+    }
+
+    [[nodiscard]] void* acquire_mem(const SIZET size) noexcept {
+        auto page = sys_hw_info()->page_size;
+        assert(size % page == 0);
+#if defined(_WIN32)
+        return VirtualAlloc(nullptr, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+        void* raw_ptr = mmap(
+            nullptr,
+            size,
+            PROT_READ | PROT_WRITE,
+            MAP_ANONYMOUS | MAP_PRIVATE,
+            -1, 0);
+        return raw_ptr == MAP_FAILED ? nullptr : raw_ptr;
+#endif
+    }
+
+    // [[nodiscard]] void* acquire_aligned_mem(SIZET size, SIZET alignment) noexcept {}
 
 }

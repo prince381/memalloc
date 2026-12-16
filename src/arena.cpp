@@ -23,13 +23,17 @@ namespace memalloc {
 namespace {
 
     constinit arena main_arena = {};
-    constinit thread_local arena* thread_arena = nullptr;
+
     constinit arena* g_arena_list = &main_arena;
     constinit UINT g_arena_count = 1;
+    constinit std::uintptr_t g_arena_key = 0;
+    std::shared_mutex g_arena_list_mtx;
+
     constinit arena* free_arena_list = nullptr;
     constinit UINT free_arena_count = 0;
-    std::shared_mutex g_arena_list_mtx;
     std::mutex free_arena_list_mtx;
+
+    constinit thread_local arena* thread_arena = nullptr;
     constinit thread_local tcache_perthread* bounded_tcache = nullptr;
 
 #if defined(_WIN32)
@@ -95,17 +99,13 @@ namespace {
 
     [[nodiscard]] arena* create_arena() noexcept {
         constexpr auto heap_size = MAX_ARENA_HEAP_SIZE;
-        auto ptr = reserve_mem(heap_size, HEAP_ALIGNMENT);
-        if (!ptr) return nullptr;
-
         auto commit_size = sizeof(arena) + ARENA_TOP_SIZE;
         commit_size = (commit_size + (MIN_PAGE_SIZE - 1)) & ~(MIN_PAGE_SIZE - 1);
-        if (!commit_mem(ptr, commit_size)) {
-            release_mem(ptr, heap_size);
-            return nullptr;
-        }
+        auto ptr = reserve_and_commit(heap_size, commit_size, HEAP_ALIGNMENT);
+        if (ptr == nullptr) return nullptr;
 
         auto t_arena = static_cast<arena*>(ptr);
+        t_arena->_key = g_arena_key;
         init_bins(t_arena);
         std::memset(t_arena->binmap, 0, sizeof(t_arena->binmap));
 
@@ -164,10 +164,12 @@ namespace {
         return shared_ar;
     }
 
-    void validate_chunk_in_arena(chunkptr chunk, const arena* ar) noexcept {
+    void validate_chunk_in_arena(chunkptr chunk, arena* ar) noexcept {
         static constexpr char abort_msg[] = "program memory corrupted: aborting program...";
-        if (ar == nullptr) memalloc_fatal(abort_msg, sizeof(abort_msg) - 1);
+        if (ar == nullptr || ar->_key != g_arena_key)
+            memalloc_fatal(abort_msg, sizeof(abort_msg) - 1);
 
+        std::scoped_lock<std::mutex> lk(ar->arena_lock);
         auto csize = get_chunk_size(chunk);
         auto heap_start = reinterpret_cast<char*>(ar->heap_start);
         auto heap_end = reinterpret_cast<char*>(ar->top) + get_chunk_size(ar->top);
@@ -184,13 +186,13 @@ namespace {
             const auto raw_addr = reinterpret_cast<std::uintptr_t>(ptr);
             std::uintptr_t base_addr = raw_addr & ~(MAX_ARENA_HEAP_SIZE - 1);
             auto ar = reinterpret_cast<arena*>(base_addr);
-            ar->arena_lock.lock();
-            mem_chunk_validate(ar->top);
             validate_chunk_in_arena(ptr, ar);
+            ar->arena_lock.lock();
             return ar;
         }
-        main_arena.arena_lock.lock();
+
         validate_chunk_in_arena(ptr, &main_arena);
+        main_arena.arena_lock.lock();
         return &main_arena;
     }
 
@@ -224,7 +226,7 @@ namespace {
             auto min_release = params->top_pad;
             auto releasable = static_cast<SIZET>(
                 std::floor((heap_size - trim_threshold - MIN_SIZE) / min_release)) * min_release;
-            releasable &= ~(MIN_PAGE_SIZE - 1);
+            releasable &= ~(sys_hw_info()->page_size - 1);
             if (releasable >= min_release) {
                 auto new_top_size = heap_size - releasable;
                 decommit_mem(reinterpret_cast<char*>(ar->top) + new_top_size, releasable);
@@ -245,6 +247,8 @@ namespace {
     }
 
     void init_main_arena() {
+        g_arena_key = generate_key();
+        main_arena._key = g_arena_key;
         init_bins(&main_arena);
         std::memset(main_arena.binmap, 0, sizeof(main_arena.binmap));
 
@@ -308,7 +312,10 @@ namespace {
 
         if (auto next = reinterpret_cast<chunkptr>(reinterpret_cast<char*>(chunk) + csize);
             next == top_chunk) {
-            if (csize + get_chunk_size(top_chunk) < sz + MIN_SIZE) return false;
+            if (csize + get_chunk_size(top_chunk) < sz + MIN_SIZE) {
+                ar->arena_lock.unlock();
+                return false;
+            }
             auto grow_size = sz - csize;
             auto new_top_size = get_chunk_size(top_chunk) - grow_size;
             ar->top = reinterpret_cast<chunkptr>(reinterpret_cast<char*>(ar->top) + grow_size);
@@ -375,7 +382,7 @@ namespace {
         }
         clear_next_chunk_prev_inuse(chunk);
         set_next_chunk_prev_size(chunk);
-        if (get_chunk_size(chunk) < MIN_LARGE_SIZE) {
+        if (csize < MIN_LARGE_SIZE) {
             chunk_to_smallbin(ar, chunk);
             ar->arena_lock.unlock();
             return;
@@ -394,12 +401,14 @@ namespace {
         auto keep_size = pad + MIN_SIZE;
         auto current_ar = g_arena_list;
         std::unique_lock<std::mutex> ar_lock(current_ar->arena_lock);
+        auto sys_page_size = sys_hw_info()->page_size;
 
         while (current_ar != nullptr) {
             auto next_ar = current_ar->next;
             auto top_size = get_chunk_size(current_ar->top);
+            auto release = (top_size - keep_size) & ~(sys_page_size - 1);
 
-            if (top_size <= keep_size) {
+            if (top_size <= keep_size || release < sys_page_size) {
                 if (next_ar != nullptr) {
                     std::unique_lock<std::mutex> next_ar_lock(next_ar->arena_lock);
                     ar_lock = std::move(next_ar_lock);
@@ -408,7 +417,6 @@ namespace {
                 continue;
             }
 
-            auto release = (top_size - keep_size) & ~(MIN_PAGE_SIZE - 1);
             auto new_top_size = top_size - release;
             if (decommit_mem(reinterpret_cast<char*>(current_ar->top) + new_top_size, release))
                 result = 1;

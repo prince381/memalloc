@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include "memalloc/memalloc.h"
+#include "memalloc/memalloc.hpp"
 
 // Integration tests treat the library as a black box via its public header.
 // Today the allocator is a stub, so we pin its DOCUMENTED Day-1 behaviour.

@@ -1,70 +1,43 @@
 //
-// Created by prince-debian on 9/19/26.
+// Created by prince-debian on 12/16/26.
 //
 
-#ifndef MEMALLOC_MEMALLOC_H
-#define MEMALLOC_MEMALLOC_H
+#ifndef MEMALLOC_H
+#define MEMALLOC_H
 
-#include <cstddef>
-#include <type_traits>
+#include <stddef.h>
 
-namespace memalloc {
-    using SIZET = size_t;
+#if defined(_WIN32)
+# if defined(MEMALLOC_BUILD)
+#   define MEMALLOC_API __declspec(dllexport)
+# else
+#   define MEMALLOC_API __declspec(dllimport)
+# endif
+#else
+# define MEMALLOC_API __attribute__((visibility("default")))
+#endif
 
-    [[nodiscard]] const char* version_string() noexcept;
+#define M_ARENA_MAX         0x1
+#define M_MMAP_THRESHOLD    0x2
+#define M_PERTURB           0x3
+#define M_TRIM_THRESHOLD    0x4
 
-    [[nodiscard]] int version() noexcept;
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-    template <typename T,
-                typename = std::enable_if_t<std::is_pointer_v<T> || std::is_integral_v<T>>>
-    [[nodiscard]] constexpr T memalloc_alignup(T addr, std::size_t align_sz) noexcept {
-        std::uintptr_t raw_addr = 0;
+MEMALLOC_API void*  memalloc_malloc(size_t size);
+MEMALLOC_API void*  memalloc_calloc(size_t nmemb, size_t size);
+MEMALLOC_API void*  memalloc_realloc(void* ptr, size_t size);
+MEMALLOC_API void   memalloc_free(void* ptr);
+MEMALLOC_API void*  memalloc_aligned_alloc(size_t alignment, size_t size);
+MEMALLOC_API void*  memalloc_aligned_realloc(void* ptr, size_t alignment, size_t size);
+MEMALLOC_API size_t memalloc_usable_size(const void* ptr);
+MEMALLOC_API void   memalloc_set_param(int param, size_t value);
+MEMALLOC_API int    memalloc_trim(size_t pad);
 
-        if constexpr (std::is_pointer_v<T>)
-            raw_addr = reinterpret_cast<std::uintptr_t>(addr);
-        else
-            raw_addr = static_cast<std::uintptr_t>(addr);
-
-        std::uintptr_t aligned = (raw_addr + (align_sz - 1)) & ~(align_sz - 1);
-
-        if constexpr (std::is_pointer_v<T>)
-            return reinterpret_cast<T>(aligned);
-        else
-            return static_cast<T>(aligned);
-    }
-
-    inline constexpr int M_ARENA_MAX = 0x1;
-    inline constexpr int M_MMAP_THRESHOLD = 0x2;
-    inline constexpr int M_PERTURB = 0x3;
-    inline constexpr int M_TRIM_THRESHOLD = 0x4;
-
-    void memalloc_ensure_init() noexcept;
-
-    void memalloc_set_param(int, std::size_t) noexcept;
-
-    [[nodiscard]] std::size_t memalloc_usable_size(void*) noexcept;
-
-    [[nodiscard]] void* memalloc_allocate(std::size_t) noexcept;
-
-    [[nodiscard]] void* memalloc_reallocate(void*, std::size_t) noexcept;
-
-    void memalloc_free(const void*) noexcept;
-
-    int memalloc_trim(SIZET) noexcept;
-
-    struct init_state {
-        std::uintptr_t key;
-        SIZET processors;
-        SIZET arenas_by_cores;
-        SIZET page_size;
-    };
-
-    init_state test_memalloc_global_init() noexcept;
-
-    [[nodiscard]] void* allocate(std::size_t size) noexcept;
-
-    void free(const void* ptr) noexcept;
-
+#ifdef __cplusplus
 }
+#endif
 
-#endif //MEMALLOC_MEMALLOC_H
+#endif //MEMALLOC_H

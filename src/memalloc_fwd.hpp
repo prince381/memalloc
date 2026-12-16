@@ -1,5 +1,5 @@
-#ifndef MEMALLOC_FWD
-#define MEMALLOC_FWD
+#ifndef MEMALLOC_FWD_HPP
+#define MEMALLOC_FWD_HPP
 
 /*
     Bin Indexing:
@@ -94,11 +94,13 @@ namespace memalloc {
 
     inline constexpr SIZET PTR_SIZE = sizeof(void*);
     inline constexpr SIZET MAX_REQUEST = PTRDIFF_MAX;
-    inline constexpr SIZET MIN_PAGE_SIZE = 4096;
+    inline constexpr SIZET MIN_PAGE_SIZE = 4096UL;
+    inline constexpr SIZET MAX_ALIGN = 8192UL;
     inline constexpr SIZET ALLOC_ALIGNMENT =
         alignof(std::max_align_t) == 16 ? alignof(std::max_align_t) : 2 * alignof(std::max_align_t);
     inline constexpr SIZET ALLOC_ALIGNMENT_MASK = ALLOC_ALIGNMENT - 1;
     inline constexpr SIZET CHUNK_MEM_OFFSET = 2 * sizeof(SIZET);
+    inline constexpr SIZET CHUNK_HDR_SIZE = 2 * sizeof(SIZET);
     inline constexpr SIZET MIN_CHUNK_SIZE = (2 * sizeof(SIZET)) + (2 * sizeof(chunkptr));
     inline constexpr SIZET MIN_SIZE = (
         MIN_CHUNK_SIZE + ALLOC_ALIGNMENT_MASK) & ~ALLOC_ALIGNMENT_MASK;
@@ -115,14 +117,14 @@ namespace memalloc {
     inline constexpr SIZET TIER_START_256KB = TIER_START_32KB + (4 << 15);
     inline constexpr SIZET TIER_END_256KB = TIER_START_256KB + (2 << 18);
 
-    inline constexpr SIZET ARENA_TOP_SIZE = 128 * 1024;
-    inline constexpr SIZET DEFAULT_TOP_PAD = 64 * 1024;
+    inline constexpr SIZET ARENA_TOP_SIZE = 128 * 1024UL;
+    inline constexpr SIZET DEFAULT_TOP_PAD = 64 * 1024UL;
     inline constexpr SIZET DEFAULT_TOP_TRIM_THRESHOLD = ARENA_TOP_SIZE;
-    inline constexpr SIZET DEFAULT_N_MMAPS_MAX = 65536;
-    inline constexpr SIZET MMAP_THRESHOLD_MIN = 128 * 1024;
-    inline constexpr SIZET MMAP_THRESHOLD_MAX = 32 * 1024 * 1024;
+    inline constexpr SIZET DEFAULT_N_MMAPS_MAX = 65536UL;
+    inline constexpr SIZET MMAP_THRESHOLD_MIN = 128 * 1024UL;
+    inline constexpr SIZET MMAP_THRESHOLD_MAX = 32 * 1024 * 1024UL;
     inline constexpr SIZET DEFAULT_MAX_ARENAS = 64;
-    inline constexpr SIZET MAX_ARENA_HEAP_SIZE = 256 * 1024 * 1024;
+    inline constexpr SIZET MAX_ARENA_HEAP_SIZE = 256 * 1024 * 1024UL;
     inline constexpr SIZET HEAP_ALIGNMENT = MAX_ARENA_HEAP_SIZE;
 
     template <typename T, typename = std::enable_if_t<std::is_integral_v<T>>>
@@ -133,6 +135,28 @@ namespace memalloc {
     template <typename T, typename = std::enable_if_t<std::is_integral_v<T>>>
     T min(const T& a, const T& b) {
         return a < b ? a : b;
+    }
+
+    inline bool mul_overflow(std::size_t a, std::size_t b, std::size_t* out) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+        return __builtin_mul_overflow(a, b, out);
+#else
+        *out = a * b;
+        return a != 0 && *out / a != b;
+#endif
+    }
+
+    inline bool add_overflow(std::size_t a, std::size_t b, std::size_t* out) noexcept {
+#if defined(__GNUC__) || defined(__clang__)
+        return __builtin_add_overflow(a, b, out);
+#else
+        *out = a + b;
+        return a != 0 && *out < a;
+#endif
+    }
+
+    inline bool valid_alignment(std::size_t a) noexcept {
+        return a != 0 && (a & (a - 1)) == 0 && a <= MAX_ALIGN;
     }
 
     [[noreturn]] inline void memalloc_fatal_abort() noexcept {
@@ -231,6 +255,8 @@ namespace memalloc {
     }
 
     struct arena {
+        std::uintptr_t _key;
+
         std::mutex arena_lock;
 
         /* Bins packed */

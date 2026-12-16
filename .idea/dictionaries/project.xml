@@ -6,6 +6,7 @@
       <w>csize</w>
       <w>fastbins</w>
       <w>ftxui</w>
+      <w>largebin</w>
       <w>memalloc</w>
       <w>mmaped</w>
       <w>mmapped</w>
@@ -13,7 +14,9 @@
       <w>ncores</w>
       <w>nextbins</w>
       <w>nextsize</w>
+      <w>nmemb</w>
       <w>nprocs</w>
+      <w>onecore</w>
       <w>perthread</w>
       <w>randfloat</w>
       <w>randn</w>

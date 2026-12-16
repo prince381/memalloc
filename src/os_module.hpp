@@ -16,17 +16,19 @@ namespace memalloc {
 
     SYS_HW_INFO* sys_hw_info() noexcept;
 
-    [[nodiscard]] void* reserve_mem(SIZET, SIZET) noexcept;
+    [[nodiscard]] void* reserve_mem(SIZET size, SIZET alignment) noexcept;
 
-    bool commit_mem(void*, SIZET) noexcept;
+    bool commit_mem(void*, SIZET size) noexcept;
 
-    [[nodiscard]] void* reserve_and_commit(SIZET, SIZET, SIZET) noexcept;
+    [[nodiscard]] void* reserve_and_commit(SIZET rsize, SIZET csize, SIZET alignment) noexcept;
 
-    [[nodiscard]] void* acquire_mem(SIZET, SIZET) noexcept;
+    [[nodiscard]] void* acquire_mem(SIZET size) noexcept;
 
-    bool decommit_mem(void*, SIZET) noexcept;
+    // [[nodiscard]] void* acquire_aligned_mem(SIZET size, SIZET alignment) noexcept;
 
-    void release_mem(void*, SIZET) noexcept;
+    bool decommit_mem(void*, SIZET size) noexcept;
+
+    void release_mem(void*, SIZET size) noexcept;
 
 }
 
